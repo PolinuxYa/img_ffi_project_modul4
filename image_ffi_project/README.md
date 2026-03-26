@@ -1,53 +1,65 @@
 # image_ffi_project
 
-Workspace for `image_processor` and plugin crates.
+Проект включает CLI-приложение `image_processor`, которое загружает PNG-изображение, динамически подключает плагин и сохраняет результат. Плагины реализованы как динамические библиотеки (`cdylib`).
 
-## Structure
+## Структура
 
-- `image_processor` - CLI app that loads PNG, applies plugin, saves result
-- `mirror_plugin` - sample dynamic plugin (horizontal mirror)
-- `blur_plugin` - sample dynamic plugin (box blur, `radius` from params)
+- `image_processor` — CLI-приложение (загрузка PNG, вызов плагина, сохранение результата)
+- `mirror_plugin` — пример динамического плагина (зеркальный разворот)
+- `blur_plugin` — пример динамического плагина (размытие)
 
-## Build
+## Сборка
 
 ```bash
 cargo build
 ```
 
-## Tests
+## Тесты
 
 ```bash
 cargo test
 ```
 
-## Run CLI
+## Запуск CLI
 
 ```bash
 cargo run -p image_processor -- \
   --input input.png \
   --output output.png \
   --plugin mirror_plugin \
-  --params params.txt \
+  --params params.json \
   --plugin-path target/debug
 ```
 
-`params.txt` example (JSON):
+Аргументы:
 
-```text
-{"radius":2,"iterations":3}
+- `--input` — путь к исходному PNG-файлу
+- `--output` — путь, куда будет сохранено обработанное PNG-изображение
+- `--plugin` — имя плагина без расширения (например, `mirror_plugin`)
+- `--params` — путь к текстовому файлу с параметрами плагина (строка JSON)
+- `--plugin-path` — директория, где лежат библиотеки плагинов (по умолчанию `target/debug`)
+
+## Параметры плагина (`params`)
+
+`--params` передаёт плагину строку JSON.
+
+Пример для blur:
+
+```json
+{"radius": 2, "iterations": 3}
 ```
 
-## Processing pipeline
+## Обработка: пайплайн
 
-`image_processor` does the following:
+`image_processor` делает следующее:
 
-1. Loads and decodes input PNG using `image`.
-2. Converts image to `Rgba8`, reads `width`, `height`, and flat RGBA buffer.
-3. Dynamically loads plugin library from `--plugin-path`:
+1. Загружает и декодирует входной PNG с помощью `image`.
+2. Преобразует изображение в `Rgba8` и получает плоский буфер RGBA (`width * height * 4` байт).
+3. Загружает динамическую библиотеку плагина из `--plugin-path`:
    - Linux: `lib<plugin>.so`
    - macOS: `lib<plugin>.dylib`
    - Windows: `<plugin>.dll`
-4. Resolves plugin function with this API:
+4. Загружает и вызывает функцию плагина с API:
 
 ```rust
 #[no_mangle]
@@ -55,15 +67,17 @@ pub extern "C" fn process_image(
     width: u32,
     height: u32,
     rgba_data: *mut u8,     // RGBA-буфер, 4 байта на пиксель
-    params: *const c_char,  // текст параметров из файла
+    params: *const c_char,  // текст параметров из файла (JSON)
 )
 ```
 
-5. Rebuilds image from the same RGBA buffer and saves PNG to `--output`.
+5. После обработки плагином изображение сохраняется в PNG по пути `--output`.
 
-## Plugin params examples
+## Примеры `params` для плагинов
 
-- `mirror_plugin`: `{"horizontal":true,"vertical":false}`
-- `blur_plugin`: `{"radius":2,"iterations":3}`
+- `mirror_plugin`: `{"horizontal": true, "vertical": false}`
+- `blur_plugin`: `{"radius": 2, "iterations": 3}`
+
+## Валидация параметров
 
 Параметры валидируются строго: неизвестные поля в JSON считаются ошибкой, и плагин в таком случае не применяет эффект.
