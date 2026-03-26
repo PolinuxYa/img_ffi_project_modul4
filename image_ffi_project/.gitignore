@@ -1,0 +1,14 @@
+# Rust артефакты сборки
+/target/
+/local_target/
+
+# Локальные тестовые артефакты
+/out_*.png
+/x*.png
+/input.png
+/not_an_image.png
+/params_*.txt
+/test_plugins/
+
+# Служебные файлы ОС/IDE
+.DS_Store
