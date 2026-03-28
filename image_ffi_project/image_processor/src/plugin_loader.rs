@@ -1,11 +1,27 @@
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 
 use libloading::{Library, Symbol};
+use std::os::raw::c_int;
 
 use crate::error::ImageProcessorError;
 
-type ProcessFn = unsafe extern "C" fn(u32, u32, *mut u8, *const std::ffi::c_char);
+/// Успех и коды ошибок из плагина `process_image` (C ABI).
+pub const PLUGIN_OK: c_int = 0;
+/// Общая ошибка (например, null-указатель на пиксели).
+pub const PLUGIN_ERR: c_int = -1;
+pub const PLUGIN_ERR_NUMERIC_RANGE: c_int = 1;
+/// `width * height * 4` не помещается в `usize` на целевой платформе плагина.
+pub const PLUGIN_ERR_BUFFER_SIZE: c_int = 2;
+
+fn rgba_byte_len(width: u32, height: u32) -> Option<usize> {
+    let w = width as usize;
+    let h = height as usize;
+    w.checked_mul(h)?.checked_mul(4)
+}
+
+type ProcessFn = unsafe extern "C" fn(u32, u32, *mut u8, *const std::ffi::c_char) -> c_int;
 
 pub struct Plugin {
     _lib: Library,
@@ -14,8 +30,7 @@ pub struct Plugin {
 
 impl Plugin {
     pub fn load(plugin_dir: &Path, plugin_name: &str) -> Result<Self, ImageProcessorError> {
-        let file_name = format!("{}{}{}", lib_prefix(), plugin_name, lib_extension());
-        let lib_path = plugin_dir.join(file_name);
+        let lib_path = plugin_dir.join(plugin_library_filename(plugin_name));
 
         if !lib_path.exists() {
             return Err(ImageProcessorError::PluginLoad(format!(
@@ -50,7 +65,11 @@ impl Plugin {
         height: u32,
         params: &str,
     ) -> Result<(), ImageProcessorError> {
-        let expected = (width as usize) * (height as usize) * 4;
+        let Some(expected) = rgba_byte_len(width, height) else {
+            return Err(ImageProcessorError::PluginProcessing(
+                "RGBA buffer byte length does not fit in usize (overflow)".to_string(),
+            ));
+        };
         if rgba.len() != expected {
             return Err(ImageProcessorError::InvalidBufferLength {
                 expected,
@@ -63,8 +82,23 @@ impl Plugin {
         })?;
 
         // SAFETY: Длина буфера проверена; указатели остаются валидными на время вызова.
-        unsafe { (self.process_fn)(width, height, rgba.as_mut_ptr(), params_c.as_ptr()) };
-        Ok(())
+        let code = unsafe { (self.process_fn)(width, height, rgba.as_mut_ptr(), params_c.as_ptr()) };
+        match code {
+            PLUGIN_OK => Ok(()),
+            PLUGIN_ERR => Err(ImageProcessorError::PluginProcessing(
+                "plugin reported an error (e.g. null RGBA buffer pointer)".to_string(),
+            )),
+            PLUGIN_ERR_NUMERIC_RANGE => Err(ImageProcessorError::PluginProcessing(
+                "image width, height, or blur radius do not fit in i32 (numeric range)"
+                    .to_string(),
+            )),
+            PLUGIN_ERR_BUFFER_SIZE => Err(ImageProcessorError::PluginProcessing(
+                "RGBA buffer byte length does not fit in usize (overflow)".to_string(),
+            )),
+            other => Err(ImageProcessorError::PluginProcessing(format!(
+                "plugin returned unexpected error code {other}"
+            ))),
+        }
     }
 }
 
@@ -72,20 +106,6 @@ pub fn default_plugin_path() -> PathBuf {
     PathBuf::from("target/debug")
 }
 
-fn lib_prefix() -> &'static str {
-    if cfg!(target_os = "windows") {
-        ""
-    } else {
-        "lib"
-    }
-}
-
-fn lib_extension() -> &'static str {
-    if cfg!(target_os = "windows") {
-        ".dll"
-    } else if cfg!(target_os = "macos") {
-        ".dylib"
-    } else {
-        ".so"
-    }
+fn plugin_library_filename(plugin_name: &str) -> String {
+    format!("{DLL_PREFIX}{plugin_name}{DLL_SUFFIX}")
 }

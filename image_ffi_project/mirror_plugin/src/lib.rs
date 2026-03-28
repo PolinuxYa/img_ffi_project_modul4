@@ -1,7 +1,20 @@
-use std::os::raw::c_char;
+use std::os::raw::{c_char, c_int};
 use std::slice;
 
 use serde::Deserialize;
+
+/// Совпадает с `image_processor::plugin_loader::PLUGIN_OK`.
+const PLUGIN_OK: c_int = 0;
+/// Совпадает с `image_processor::plugin_loader::PLUGIN_ERR`.
+const PLUGIN_ERR: c_int = -1;
+/// Совпадает с `image_processor::plugin_loader::PLUGIN_ERR_BUFFER_SIZE`.
+const PLUGIN_ERR_BUFFER_SIZE: c_int = 2;
+
+fn rgba_byte_len(width: u32, height: u32) -> Option<usize> {
+    let w = width as usize;
+    let h = height as usize;
+    w.checked_mul(h)?.checked_mul(4)
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,28 +29,37 @@ fn default_true() -> bool {
     true
 }
 
-#[no_mangle]
-pub extern "C" fn process_image(
+/// Отражает изображение по горизонтали и/или вертикали согласно JSON-параметрам.
+///
+/// # Safety
+///
+/// Вызывающий код обязан гарантировать, что `data` указывает на доступный для записи буфер
+/// длиной ровно `width * height * 4` байт на время вызова. `params` — либо null, либо указатель
+/// на корректную NUL-терминированную C-строку.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn process_image(
     width: u32,
     height: u32,
     data: *mut u8,
     params: *const c_char,
-) {
+) -> c_int {
     if data.is_null() {
-        return;
+        return PLUGIN_ERR;
     }
-    let len = (width as usize) * (height as usize) * 4;
+    let Some(len) = rgba_byte_len(width, height) else {
+        return PLUGIN_ERR_BUFFER_SIZE;
+    };
     if len == 0 {
-        return;
+        return PLUGIN_OK;
     }
 
     // SAFETY: Вызывающая сторона передает валидный RGBA-буфер размером width*height*4 байт.
     let pixels = unsafe { slice::from_raw_parts_mut(data, len) };
     let Some(parsed) = parse_params(params) else {
-        return;
+        return PLUGIN_OK;
     };
     if !parsed.horizontal && !parsed.vertical {
-        return;
+        return PLUGIN_OK;
     }
 
     if parsed.horizontal {
@@ -46,6 +68,7 @@ pub extern "C" fn process_image(
     if parsed.vertical {
         mirror_vertical(pixels, width as usize, height as usize);
     }
+    PLUGIN_OK
 }
 
 fn mirror_horizontal(pixels: &mut [u8], width: usize, height: usize) {

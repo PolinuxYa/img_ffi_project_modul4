@@ -1,6 +1,21 @@
 use std::ffi::CStr;
-use std::os::raw::c_char;
+use std::os::raw::{c_char, c_int};
 use std::slice;
+
+/// Совпадает с `image_processor::plugin_loader::PLUGIN_OK`.
+const PLUGIN_OK: c_int = 0;
+/// Совпадает с `image_processor::plugin_loader::PLUGIN_ERR`.
+const PLUGIN_ERR: c_int = -1;
+/// Совпадает с `image_processor::plugin_loader::PLUGIN_ERR_NUMERIC_RANGE`.
+const PLUGIN_ERR_NUMERIC_RANGE: c_int = 1;
+/// Совпадает с `image_processor::plugin_loader::PLUGIN_ERR_BUFFER_SIZE`.
+const PLUGIN_ERR_BUFFER_SIZE: c_int = 2;
+
+fn rgba_byte_len(width: u32, height: u32) -> Option<usize> {
+    let w = width as usize;
+    let h = height as usize;
+    w.checked_mul(h)?.checked_mul(4)
+}
 
 use serde::Deserialize;
 
@@ -21,40 +36,60 @@ fn default_iterations() -> u32 {
     1
 }
 
-#[no_mangle]
-pub extern "C" fn process_image(
+/// Обрабатывает RGBA-буфер согласно JSON-параметрам.
+///
+/// # Safety
+///
+/// Вызывающий код обязан гарантировать, что `data` указывает на доступный для записи буфер
+/// длиной ровно `width * height * 4` байт на время вызова. `params` — либо null, либо указатель
+/// на корректную NUL-терминированную C-строку.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn process_image(
     width: u32,
     height: u32,
     data: *mut u8,
     params: *const c_char,
-) {
+) -> c_int {
     if data.is_null() {
-        return;
+        return PLUGIN_ERR;
     }
-    let len = (width as usize) * (height as usize) * 4;
+    let Some(len) = rgba_byte_len(width, height) else {
+        return PLUGIN_ERR_BUFFER_SIZE;
+    };
     if len == 0 {
-        return;
+        return PLUGIN_OK;
     }
 
     let Some(parsed) = parse_params(params) else {
-        return;
+        return PLUGIN_OK;
     };
     if parsed.radius == 0 || parsed.iterations == 0 {
-        return;
+        return PLUGIN_OK;
     }
+
+    let w: i32 = match width.try_into() {
+        Ok(v) => v,
+        Err(_) => return PLUGIN_ERR_NUMERIC_RANGE,
+    };
+    let h: i32 = match height.try_into() {
+        Ok(v) => v,
+        Err(_) => return PLUGIN_ERR_NUMERIC_RANGE,
+    };
+    let radius: i32 = match parsed.radius.try_into() {
+        Ok(v) => v,
+        Err(_) => return PLUGIN_ERR_NUMERIC_RANGE,
+    };
 
     // SAFETY: Вызывающая сторона передает валидный RGBA-буфер размером width*height*4 байт.
     let pixels = unsafe { slice::from_raw_parts_mut(data, len) };
     for _ in 0..parsed.iterations {
-        blur_once(pixels, width as usize, height as usize, parsed.radius as i32);
+        blur_once(pixels, width as usize, w, h, radius);
     }
+    PLUGIN_OK
 }
 
-fn blur_once(pixels: &mut [u8], width: usize, height: usize, radius: i32) {
+fn blur_once(pixels: &mut [u8], width: usize, w: i32, h: i32, radius: i32) {
     let src = pixels.to_vec();
-
-    let w = width as i32;
-    let h = height as i32;
 
     for y in 0..h {
         for x in 0..w {
@@ -142,6 +177,17 @@ mod tests {
     }
 
     #[test]
+    fn rgba_byte_len_overflow_returns_none() {
+        assert!(super::rgba_byte_len(u32::MAX, u32::MAX).is_none());
+    }
+
+    #[test]
+    fn wide_image_width_does_not_fit_i32_without_silent_wrap() {
+        let w: u32 = u32::MAX / 2 + 1;
+        assert!(i32::try_from(w).is_err());
+    }
+
+    #[test]
     fn blur_once_changes_center_pixel() {
         let mut pixels = vec![
             0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, //
@@ -149,7 +195,7 @@ mod tests {
             0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, //
         ];
         let before = pixels[4 * 4];
-        blur_once(&mut pixels, 3, 3, 1);
+        blur_once(&mut pixels, 3, 3, 3, 1);
         let after = pixels[4 * 4];
         assert!(after < before);
         assert!(after > 0);

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use clap::Parser;
 use image::RgbaImage;
 use image_processor::error::ImageProcessorError;
-use image_processor::plugin_loader::{default_plugin_path, Plugin};
+use image_processor::plugin_loader::Plugin;
 
 #[derive(Debug, Parser)]
 #[command(name = "image_processor")]
@@ -50,12 +50,7 @@ fn run() -> Result<(), ImageProcessorError> {
     let (width, height) = rgba.dimensions();
     let mut raw = rgba.into_raw();
 
-    let plugin_dir = if cli.plugin_path.as_os_str().is_empty() {
-        default_plugin_path()
-    } else {
-        cli.plugin_path
-    };
-    let plugin = Plugin::load(&plugin_dir, &cli.plugin)?;
+    let plugin = Plugin::load(&cli.plugin_path, &cli.plugin)?;
     plugin.process(&mut raw, width, height, &params)?;
 
     let output_image = RgbaImage::from_raw(width, height, raw)

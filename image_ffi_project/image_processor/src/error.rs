@@ -1,48 +1,24 @@
-use std::error::Error;
-use std::fmt::{Display, Formatter};
+use thiserror::Error;
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub enum ImageProcessorError {
-    Io(std::io::Error),
-    Image(image::ImageError),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Image error: {0}")]
+    Image(#[from] image::ImageError),
+    #[error("Required path does not exist: {0}")]
     MissingPath(String),
+    #[error("Failed to load plugin: {0}")]
     PluginLoad(String),
+    #[error("Failed to load plugin symbol: {0}")]
     SymbolLoad(String),
+    #[error("Failed to rebuild image from processed buffer")]
     InvalidImageBuffer,
+    #[error("Invalid RGBA buffer length: expected {expected} bytes, got {actual}")]
     InvalidBufferLength { expected: usize, actual: usize },
+    #[error("Invalid params: {0}")]
     InvalidParams(String),
-}
-
-impl Display for ImageProcessorError {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(err) => write!(f, "I/O error: {err}"),
-            Self::Image(err) => write!(f, "Image error: {err}"),
-            Self::MissingPath(path) => write!(f, "Required path does not exist: {path}"),
-            Self::PluginLoad(msg) => write!(f, "Failed to load plugin: {msg}"),
-            Self::SymbolLoad(msg) => write!(f, "Failed to load plugin symbol: {msg}"),
-            Self::InvalidImageBuffer => write!(f, "Failed to rebuild image from processed buffer"),
-            Self::InvalidBufferLength { expected, actual } => {
-                write!(
-                    f,
-                    "Invalid RGBA buffer length: expected {expected} bytes, got {actual}"
-                )
-            }
-            Self::InvalidParams(msg) => write!(f, "Invalid params: {msg}"),
-        }
-    }
-}
-
-impl Error for ImageProcessorError {}
-
-impl From<std::io::Error> for ImageProcessorError {
-    fn from(value: std::io::Error) -> Self {
-        Self::Io(value)
-    }
-}
-
-impl From<image::ImageError> for ImageProcessorError {
-    fn from(value: image::ImageError) -> Self {
-        Self::Image(value)
-    }
+    /// Плагин не смог обработать изображение (например, размеры не помещаются в i32 без переполнения).
+    #[error("Plugin processing failed: {0}")]
+    PluginProcessing(String),
 }
